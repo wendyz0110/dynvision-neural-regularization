@@ -21,12 +21,16 @@ A model whose npz already exists is skipped (rerun the job to finish after a tim
 Round 3 runs (two heads, lib/model.py): --round3_runs <run dirs> --epochs 5 10 15 20 evaluates
 checkpoints/epoch_XXX.pt of each run, ImageNet head only (logits 0-999); output
 <out_dir>/<run name>_epochXXX.npz.
+Round 4 runs (common/cordsnet_things.py, THINGS head over all 1854 concepts): --round4_runs <run dirs>,
+same as Round 3; default out_dir CordsNet/Round4/outputs/imagenet_val (run names repeat across rounds).
 
 Usage (on Torch, GPU job, see ../slurm/eval_imagenet.sbatch):
   python eval_imagenet.py                                      # pretrained + the three Round 1-2 models
   python eval_imagenet.py --models pretrained --max_batches 5  # quick check
   python eval_imagenet.py --round3_runs CordsNet/Round3/outputs/control CordsNet/Round3/outputs/multi3_w1each \
       CordsNet/Round3/outputs/multi3_w0p33each --epochs 5 10 15 20
+  python eval_imagenet.py --round4_runs CordsNet/Round4/outputs/control CordsNet/Round4/outputs/multi3_w1each \
+      CordsNet/Round4/outputs/multi3_w0p33each --epochs 5 10 15 20
 """
 import argparse
 import json
@@ -50,6 +54,7 @@ sys.path.insert(0, str(CORDSNET_DIR / "Round1"))
 sys.path.insert(0, str(ROUND3_DIR))
 
 from common.cordsnet_model import build_cordsnet  # noqa: E402
+from common.cordsnet_things import build_cordsnet_things  # noqa: E402
 from common.manifest_dataset import IMAGENET_MEAN, IMAGENET_STD  # noqa: E402
 from core.recording import N_BINS, BinRecorder  # noqa: E402
 from lib.model import IMAGENET, build_two_head_model  # noqa: E402
@@ -76,8 +81,10 @@ def main():
     ap.add_argument("--models", nargs="+", default=list(MODELS))
     ap.add_argument("--epoch", type=int, default=10, help="Round 1-2 models")
     ap.add_argument("--round3_runs", nargs="+", default=None, help="Round 3 run directories (two-head models)")
-    ap.add_argument("--epochs", type=int, nargs="+", default=[5, 10, 15, 20], help="Round 3 checkpoints")
-    ap.add_argument("--out_dir", default="CordsNet/Round3/outputs/imagenet_val")
+    ap.add_argument("--round4_runs", nargs="+", default=None, help="Round 4 run directories (ImageNet + 1854-concept THINGS head)")
+    ap.add_argument("--epochs", type=int, nargs="+", default=[5, 10, 15, 20], help="Round 3 / 4 checkpoints")
+    ap.add_argument("--out_dir", default=None,
+                    help="default CordsNet/Round4/outputs/imagenet_val with --round4_runs, else CordsNet/Round3/outputs/imagenet_val")
     ap.add_argument("--wnids", default="CordsNet/prepare_images/imagenet_wnids.json")
     ap.add_argument("--batch_size", type=int, default=64)
     ap.add_argument("--num_workers", type=int, default=8)
@@ -86,13 +93,17 @@ def main():
     args = ap.parse_args()
     log = lambda s: print(f"[{datetime.now():%H:%M:%S}] {s}", flush=True)  # noqa: E731
     device = torch.device(args.device)
+    assert not (args.round3_runs and args.round4_runs), "give --round3_runs or --round4_runs, not both"
+    round4 = args.round4_runs is not None
+    if args.out_dir is None:
+        args.out_dir = f"CordsNet/Round{4 if round4 else 3}/outputs/imagenet_val"
     out_dir = resolve(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
     # ---- model settings: identical for every run; jobs = (output name, checkpoint, epoch) ----
     round3 = args.round3_runs is not None
-    if round3:
-        runs = [resolve(r) for r in args.round3_runs]
+    if round3 or round4:
+        runs = [resolve(r) for r in (args.round3_runs or args.round4_runs)]
         cfg_model = yaml.safe_load(open(runs[0] / "config_used.yaml"))["model"]
         jobs = []
         for run in runs:
@@ -128,7 +139,10 @@ def main():
 
     # ---- model (built once; weights swapped per run) ----
     ckpt_path = resolve(cfg_model["checkpoint"])
-    if round3:       # two heads; the trained weights replace everything, the THINGS head file only sets the shapes
+    if round4:       # ImageNet + THINGS heads; the trained weights replace everything, the head file only sets the shapes
+        mk = {k: v for k, v in cfg_model.items() if k not in ("checkpoint", "things_head")}
+        model, _, info = build_cordsnet_things(ckpt_path, resolve(cfg_model["things_head"]), trainable=False, **mk)
+    elif round3:     # two heads; the trained weights replace everything, the THINGS head file only sets the shapes
         mk = {k: v for k, v in cfg_model.items() if k not in ("checkpoint", "things_head", "things_head_results")}
         model, info, _ = build_two_head_model(ckpt_path, resolve(cfg_model["things_head"]),
                                               resolve(cfg_model["things_head_results"]), trainable=False, **mk)
