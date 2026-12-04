@@ -24,13 +24,24 @@ THINGS head on every val image. ImageNet-val accuracy: evaluated afterwards on t
 checkpoints (eval_imagenet.py).
 Runs resume from <output_dir>/checkpoints/last.pt automatically.
 
+Optional settings (off by default; without them the run is identical to Round 4):
+  train.warmup_epochs   learning rate rises linearly from lr / warmup_steps to lr over the first
+                        warmup_epochs epochs, then the cosine decay to 0 over the remaining steps
+  train.save_epochs     list of epochs at which checkpoints/epoch_XXX.pt is saved (instead of save_every;
+                        the last epoch is always saved)
+  eval.within_epoch     {dense_until_epoch: E, dense_every: S, per_epoch_after: N}: THINGS head on every
+                        val image also inside epochs (every S steps in epochs 1..E, then N evaluations per
+                        epoch counting the end of the epoch) -> val_within_epoch.csv, which also gets the
+                        epoch-0 and end-of-epoch values, so it holds the whole curve
+
 Outputs (output_dir):
   model_card.yaml            full configuration, inputs with sha256, environment (git commit), progress
   config_used.yaml           the configuration after command-line overrides
   train_metrics.csv          one row per training step
   val_metrics.csv            one row per evaluation (epoch 0, 1, ...)
   eval/epoch_XXX.npz         evaluation arrays
-  checkpoints/epoch_XXX.pt   model weights every `save_every` epochs and at the last epoch
+  val_within_epoch.csv       THINGS head on val inside epochs (only with eval.within_epoch)
+  checkpoints/epoch_XXX.pt   model weights every `save_every` epochs (or at `save_epochs`) and at the last epoch
   checkpoints/last.pt        model + optimizer + scheduler + RNG state (every epoch), for resuming
 
 Usage (from CordsNet/; paths in the config are relative to the repository root):
@@ -51,7 +62,7 @@ import torch
 import yaml
 
 from .data import Cache, train_batches
-from .evaluate import evaluate_epoch
+from .evaluate import evaluate_epoch, things_eval
 from .imagenet import ImageNetTrain
 from .losses import as_float, cka_loss, cka_s_bins, parse_targets, weighted_ce
 from .model import build_cordsnet_things
@@ -150,8 +161,29 @@ def main():
         log(f"ImageNet train: {len(imnet):,} images in {im['train_dir']}, batch {imnet.batch_size}, "
             f"{steps_per_epoch * imnet.batch_size:,} per epoch")
     opt = torch.optim.AdamW(params, lr=tr["lr"], weight_decay=tr["weight_decay"])
-    sched = torch.optim.lr_scheduler.LambdaLR(
-        opt, lambda s: 0.5 * (1 + math.cos(math.pi * min(s, total_steps) / total_steps)))
+    warmup_steps = int(round(tr.get("warmup_epochs", 0) * steps_per_epoch))
+
+    def lr_factor(s):
+        """Learning rate / lr after s optimizer steps: linear warmup, then cosine to 0."""
+        if s < warmup_steps:
+            return (s + 1) / warmup_steps
+        s, n = s - warmup_steps, total_steps - warmup_steps
+        return 0.5 * (1 + math.cos(math.pi * min(s, n) / n))
+
+    sched = torch.optim.lr_scheduler.LambdaLR(opt, lr_factor)
+    if warmup_steps:
+        log(f"learning rate: linear warmup over {warmup_steps} steps to {tr['lr']}, then cosine to 0")
+
+    within = ev.get("within_epoch")
+
+    def within_steps(epoch):
+        """Steps (inside the epoch, before its last step) after which the THINGS head is evaluated."""
+        if not within:
+            return set()
+        if epoch <= within["dense_until_epoch"]:
+            return set(range(within["dense_every"], steps_per_epoch, within["dense_every"]))
+        n = within["per_epoch_after"]
+        return {round(k * steps_per_epoch / n) for k in range(1, n)}
 
     targets = parse_targets(lo)
     for t in targets:
@@ -205,8 +237,9 @@ def main():
                        "ImageNet head = logits 0-999, THINGS head = logits 1000-2853 (all 1854 concepts, every THINGS image)",
                  "cka": "mean over valid bins of log(max(1 - CKA_S, floor)); CKA_S = Song et al. 2012",
                  "update": "ImageNet batch backward, THINGS batch backward, one optimizer step (gradients add up)"},
-        "train": {**tr, "optimizer": "AdamW", "schedule": "cosine per step to 0", "steps_per_epoch": steps_per_epoch,
-                  "total_steps": total_steps},
+        "train": {**tr, "optimizer": "AdamW",
+                  "schedule": (f"linear warmup over {warmup_steps} steps, then " if warmup_steps else "") + "cosine per step to 0",
+                  "steps_per_epoch": steps_per_epoch, "total_steps": total_steps, "warmup_steps": warmup_steps},
         "eval": ev,
         "environment": {"git_commit": git_commit(), "torch": str(torch.__version__),
                         "gpu": torch.cuda.get_device_name(0) if device.type == "cuda" else "cpu"},
@@ -215,8 +248,19 @@ def main():
     yaml.safe_dump(cfg, open(out / "config_used.yaml", "w"), sort_keys=False)
 
     val_path, train_path = out / "val_metrics.csv", out / "train_metrics.csv"
+    within_path = out / "val_within_epoch.csv"
+    within_cols = ["epoch", "step", "global_step", "epoch_frac", "things_top1", "things_top5", "things_ce", "seconds"]
+
+    def write_within(row):
+        new = not within_path.exists()
+        with open(within_path, "a", newline="") as fh:
+            w = csv.DictWriter(fh, fieldnames=within_cols)
+            if new:
+                w.writeheader()
+            w.writerow(row)
+
     # after a resume, drop rows / entries of the interrupted epoch (it is redone from its start)
-    for path in [val_path, train_path]:
+    for path in [val_path, train_path, within_path]:
         if path.exists() and start_epoch > 1:
             with open(path, newline="") as fh:
                 kept = [r for r in csv.DictReader(fh) if int(r["epoch"]) < start_epoch]
@@ -251,6 +295,10 @@ def main():
             if new:
                 w.writeheader()
             w.writerow(row)
+        if within:
+            write_within({"epoch": epoch, "step": steps_per_epoch if epoch else 0, "global_step": global_step,
+                          "epoch_frac": epoch, **{k: row[k] for k in ("things_top1", "things_top5", "things_ce")},
+                          "seconds": round(time.time() - t, 1)})
         log(f"epoch {epoch}: THINGS head top-1 {row['things_top1']:.4f} top-5 {row['things_top5']:.4f} "
             f"CE {row['things_ce']:.4f} (n = {s['things_n']}); CKA_S ({s['cka_batches']} batches): "
             + "  ".join(f"{tg['tag']} {row['CKA_S_' + tg['tag']]:.4f}" for tg in targets))
@@ -269,6 +317,7 @@ def main():
         rec = BinRecorder(model, rec_layers, grad_bins=grad_bins, steps_per_bin=spb)
         te = time.time()
         rows_out = []
+        eval_at = within_steps(epoch)
         for step, (day, rows) in enumerate(batches, start=1):
             ts = time.time()
             opt.zero_grad(set_to_none=True)
@@ -352,11 +401,22 @@ def main():
                     + "  ".join(f"L_{tg['tag']} {row['loss_cka_' + tg['tag']]:.4f}" for tg in targets)
                     + f"  grad {gn:.1f}  {row['seconds']:.1f}s/step ({row['seconds_imagenet']:.1f} + {row['seconds_things']:.1f})  "
                     f"~{el / step * (len(batches) - step) / 60:.0f} min left in epoch")
+            if step in eval_at:      # THINGS head on val inside the epoch (no randomness: training is unchanged)
+                rec.detach()
+                tw = time.time()
+                th = things_eval(model, cache, things_lab, heads.things, tuple(ev["splits"]), ev["batch_size"], n_t, ce_steps)
+                write_within({"epoch": epoch, "step": step, "global_step": global_step,
+                              "epoch_frac": round(epoch - 1 + step / steps_per_epoch, 4),
+                              "things_top1": round(float(th["top1_t"][-1]), 5), "things_top5": round(float(th["top5_t"][-1]), 5),
+                              "things_ce": round(th["ce"], 5), "seconds": round(time.time() - tw, 1)})
+                log(f"  epoch {epoch} step {step}: THINGS val top-1 {th['top1_t'][-1]:.4f}  CE {th['ce']:.4f}")
+                rec = BinRecorder(model, rec_layers, grad_bins=grad_bins, steps_per_bin=spb)
         rec.detach()
         del imnet_iter
         train_minutes = (time.time() - te) / 60
 
-        if epoch % tr["save_every"] == 0 or epoch == tr["epochs"]:
+        save = epoch in tr["save_epochs"] if tr.get("save_epochs") else epoch % tr["save_every"] == 0
+        if save or epoch == tr["epochs"]:
             torch.save(model.state_dict(), out / "checkpoints" / f"epoch_{epoch:03d}.pt")
         vrow = run_eval(epoch)
         torch.save({"model": model.state_dict(), "optimizer": opt.state_dict(), "scheduler": sched.state_dict(),

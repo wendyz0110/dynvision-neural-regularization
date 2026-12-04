@@ -16,12 +16,13 @@ Rounds 1-4 are unchanged and keep using their own code.
 | `cka.py` | CKA estimators: CKA_0 (plug-in), CKA_S (Song, unbiased), CKA_C | `Round1/cka_estimators.py` |
 | `losses.py` | CordsNet's weighted CE over steps 70-99; CKA_S per bin; CKA loss mean log(1 - CKA_S); alignment targets from the config | `Round1/core/losses.py` |
 | `evaluate.py` | Per-epoch evaluation on val: CKA of every layer with every area in every bin; THINGS head top-1 / top-5 / CE | `Round1/core/evaluate.py`, `Round4/core4/evaluate4.py` |
-| `train.py` | Training script (see its docstring for the loss, the step and the outputs) | `Round4/train/train.py` |
+| `train.py` | Training script (see its docstring for the loss, the step and the outputs). Optional settings, off by default: `train.warmup_epochs` (linear learning-rate warmup), `train.save_epochs` (checkpoints at given epochs), `eval.within_epoch` (THINGS val inside epochs) | `Round4/train/train.py` |
 | `memtest.py` | Peak GPU memory and seconds per step for given batch sizes | `Round4/train/memtest.py` |
 | `eval_imagenet.py` | ImageNet-val accuracy over time of saved checkpoints; `--subsample k` for every k-th image | `Round3/imagenet/eval_imagenet.py` |
 
-The code was moved, not rewritten: apart from imports, `train.py` reproduces Round 4's training
-exactly (all logged numbers and evaluation arrays identical, checked on test data).
+The code was moved, not rewritten: without the optional settings, `train.py` reproduces Round 4's
+training exactly (all logged numbers and evaluation arrays identical, checked on test data), and the
+within-epoch evaluation does not change the training (checked the same way).
 
 ## How to run
 
