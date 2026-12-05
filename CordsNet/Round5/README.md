@@ -24,6 +24,23 @@ Code: everything runs from the shared package `CordsNet/neuralign/` (the new set
 `train.warmup_epochs`, `train.save_epochs`, `eval.within_epoch` are explained in `neuralign/train.py`).
 This folder holds only the configs, Slurm scripts and analysis.
 
+## Feedback (second line of Round 5)
+
+In every model so far, per-bin CKA peaks early and then declines over time (V1 after ~55 ms, V4 after
+~60 ms, IT after ~100 ms), already in the pretrained model. DynVision's CordsNet has no top-down
+feedback. `feedback/fbmodel.py` adds two connections with DynVision's Feedback module:
+layer8 -> layer6 (IT -> V4) and layer6 -> layer2 (V4 -> V1): the source layer's output 10 ms earlier,
+1x1 convolution + upsampling, added to the target layer's input. The weights start at 0, so the
+model starts exactly as the pretrained one (checked: identical epoch-0 evaluation); 147,456 new
+parameters. Configs `configs/feedback/` (control and 3 areas x 1), learning rate as Round 4, so the
+Round 4 runs are the direct baseline. `feedback/train.py`, `memtest.py`, `eval_imagenet.py` run the
+neuralign scripts with this model (neuralign itself is unchanged; the feedback model moves there if
+it proves useful).
+
+Feedback steps: memory test first (`sbatch memtest.sbatch`; Round 4 used 141.8 of 150 GB at batch 96),
+then `EXPERIMENTS=feedback bash submit_round5.sh`. ImageNet-val: as below, with
+`Round5/feedback/eval_imagenet.py` (set `SCRIPT` in eval_imagenet.sbatch or run it directly).
+
 ## Steps (on Torch)
 
 1. Pilot (about 30 min; checks the new settings on real data):

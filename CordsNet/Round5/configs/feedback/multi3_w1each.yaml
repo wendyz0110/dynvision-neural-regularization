@@ -1,0 +1,70 @@
+# Round 5 (feedback), 3 areas, CKA weight 1 each.
+# Same as Round 4 except: top-down feedback connections layer8 -> layer6 (IT -> V4) and layer6 -> layer2
+# (V4 -> V1), delay 10 ms, additive, weights starting at 0 (Round5/feedback/fbmodel.py). Learning rate as
+# Round 4 (3e-5, cosine, no warmup), so the Round 4 run with the same CKA weights is the direct baseline.
+# Extra: checkpoints at epochs 1-5, 10, 15, 20; THINGS val also inside epochs (val_within_epoch.csv).
+# Run from CordsNet/: python Round5/feedback/train.py --config Round5/configs/feedback/multi3_w1each.yaml
+# Relative paths are resolved against the repository root (the folder that contains CordsNet/).
+
+data:
+  cache_dir: /scratch/wz2723/data/TVSD/round1_cache_monkeyN   # monkey N; Round 1 split
+
+imagenet:
+  train_dir: /imagenet/train   # imagenet-train.sqf mounted by slurm/train.sbatch
+  wnids_json: CordsNet/prepare_images/imagenet_wnids.json      # CordsNet's class order (checked)
+  batch_size: null             # null = same as train.batch_size (1:1 with the THINGS batch)
+  num_workers: 8
+
+model:
+  checkpoint: CordsNet/checkpoints/cordsnetr8.pth
+  things_head: CordsNet/Round4/outputs/things_head/things_head_1854.pt   # Round4/things_head/export_head.py (wd 0.1, epoch 21)
+  n_timesteps: 100             # stimulus steps (200 ms at dt = 2 ms) = 20 bins x 5 steps
+  idle_timesteps: 100          # run before the image, no gradient through them
+  dt: 2.0
+  tau: 10.0
+  t_feedforward: 2.0
+  t_recurrence: 2.0
+  t_skip: 2.0
+  feedback_connections: [[layer8, layer6], [layer6, layer2]]   # [source, target]
+  t_feedback: 10.0             # ms (5 steps)
+  feedback_mode: additive
+
+loss:
+  w_ce_imagenet: 1.0           # ImageNet train images, true labels, ImageNet head (logits 0-999)
+  w_ce_things: 1.0             # every THINGS image, true labels, THINGS head (logits 1000-2853)
+  ce_steps: [70, 100]          # outputs 70-99 = last 30 stimulus steps (142-200 ms), weights logspace(-3,0,30)
+  estimator: CKA_S             # Song et al. 2012
+  targets:                     # bins [first, last] inclusive; weight 0 = logged only
+    - {area: V1, layer: layer2, bins: [2, 19], weight: 1.0}   # 20-200 ms
+    - {area: V4, layer: layer6, bins: [5, 19], weight: 1.0}   # 50-200 ms
+    - {area: IT, layer: layer8, bins: [7, 19], weight: 1.0}   # 70-200 ms
+  floor: 1.0e-6                # log(max(1 - CKA_S, floor))
+
+train:
+  batch_size: 96               # THINGS / CKA batch (and ImageNet batch); Round 3 memtest: 96 -> 141.7 GB on an H200
+  epochs: 20
+  lr: 3.0e-5
+  warmup_epochs: 0             # as Round 4 (set to 1 to add the warmup)
+  weight_decay: 0.01           # AdamW, all parameters
+  grad_clip: 1000.0            # loose; clipping is logged
+  seed: 2723                   # same for every run -> same THINGS and ImageNet batches
+  log_every: 20
+  save_every: 5                # not used when save_epochs is set
+  save_epochs: [1, 2, 3, 4, 5, 10, 15, 20]   # epoch_XXX.pt (last.pt every epoch)
+  max_steps: null              # per epoch; only for pilots
+
+eval:                          # batch 64 regardless of the training batch; every val image (neuralign/data.py)
+  splits: [val]
+  batch_size: 64
+  seed: 2723
+  layers: [layer1, layer2, layer3, layer4, layer5, layer6, layer7, layer8]
+  areas: [V1, V4, IT]
+  at_start: true               # epoch 0: pretrained CKA; THINGS head val top-1 0.629 (as Round 4)
+  within_epoch:                # THINGS head on val inside epochs (~20 s each) -> val_within_epoch.csv
+    dense_until_epoch: 3       # epochs 1-3: every 25 steps
+    dense_every: 25
+    per_epoch_after: 3         # later epochs: 3 per epoch (counting the end of the epoch)
+
+runtime:
+  output_dir: CordsNet/Round5/outputs/feedback/multi3_w1each
+  device: cuda

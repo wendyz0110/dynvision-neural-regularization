@@ -25,6 +25,7 @@ OVERLAY=/scratch/wz2723/dynvision/overlay-15GB-500K.ext3
 IMAGENET_VAL=/projects/work/public/ml-datasets/imagenet/imagenet-val.sqf   # mounted at /imagenet/val
 SIF=/share/apps/images/cuda12.1.1-cudnn8.9.0-devel-ubuntu22.04.2.sif
 EXTRA="$*"
+SCRIPT=${SCRIPT:-"-m neuralign.eval_imagenet"}   # feedback runs: SCRIPT=Round5/feedback/eval_imagenet.py
 
 echo "==== START $(date)  job ${SLURM_JOB_ID} on $(hostname)"
 echo "extra: ${EXTRA}  code: $(git -C "$REPO" rev-parse --short HEAD)"
@@ -34,6 +35,6 @@ set -euo pipefail
 source /ext3/miniforge3/etc/profile.d/conda.sh
 conda activate dynvision
 cd '$REPO/CordsNet'
-python -u -m neuralign.eval_imagenet --num_workers ${SLURM_CPUS_PER_TASK} $EXTRA
+python -u $SCRIPT --num_workers ${SLURM_CPUS_PER_TASK} $EXTRA
 "
 echo "==== DONE $(date)"
