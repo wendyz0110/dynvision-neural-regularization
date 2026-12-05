@@ -41,6 +41,17 @@ Feedback steps: memory test first (`sbatch memtest.sbatch`; Round 4 used 141.8 o
 then `EXPERIMENTS=feedback bash submit_round5.sh`. ImageNet-val: as below, with
 `Round5/feedback/eval_imagenet.py` (set `SCRIPT` in eval_imagenet.sbatch or run it directly).
 
+Feedback plots: `analysis/plot_round5_feedback.ipynb` (feedback runs vs their baseline: Round 4, or
+Round 5 warmup if the feedback runs use the warmup; set `BASELINE` in the first code cell). Most of it
+reads the training outputs (`val_metrics.csv`, `eval/epoch_XXX.npz`); two extra inputs come from
+`analysis/prepare_feedback_plots.py` (CPU, about a minute), after the feedback runs:
+```bash
+cd /scratch/wz2723/dynvision/DynVision/CordsNet/Round5/slurm
+sbatch --partition=l40s_public,a100_cds,h200_public prepare_plots.sbatch \
+    --runs Round5/outputs/feedback/control Round5/outputs/feedback/multi3_w1each \
+    --neural_out Round5/outputs/feedback/neural_timecourse_val.npz
+```
+
 ## Steps (on Torch)
 
 1. Pilot (about 30 min; checks the new settings on real data):
